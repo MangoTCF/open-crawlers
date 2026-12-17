@@ -26,6 +26,10 @@
     canvas.height = h * dpr;
     var ctx = canvas.getContext('2d');
 
+    // scale wander speed to the viewport — a 60 px/s crawl reads as frozen
+    // on a 2560-wide screen
+    crawler.speed *= Math.min(3, Math.max(1, Math.hypot(w, h) / 1200));
+
     // walk in from offscreen left, mid-height
     var st = { x: -80, y: h * 0.65, heading: 0 };
     var entered = false;
@@ -45,6 +49,8 @@
     }
 
     var raf = 0;
+    var stats = (root.OpenCrawlerOverlay.stats =
+      root.OpenCrawlerOverlay.stats || { frames: 0, lastDt: 0, x: 0, y: 0 });
     (function loop(now) {
       var time = (now - t0) / 1000;
       var dt = Math.min(0.05, (now - last) / 1000);
@@ -52,6 +58,15 @@
       var bounds = entered ? { w: w, h: h } : null;
       E.advance(crawler, st, dt * (entered ? 1 : 2.2), time, entered ? target : null, bounds);
       if (!entered && st.x > 0) entered = true;
+      stats.frames++;
+      stats.lastDt = dt;
+      stats.x = st.x;
+      stats.y = st.y;
+      // live-page probes can reach the real scene state through stats
+      stats.st = st;
+      stats.crawler = crawler;
+      stats.time = time;
+      stats.E = E;
       ctx.save();
       ctx.scale(dpr, dpr);
       C.draw(ctx, crawler, st, time, w, h, { bg: 'rgba(0,0,0,0)', grid: false });

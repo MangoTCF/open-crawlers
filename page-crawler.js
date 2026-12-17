@@ -62,6 +62,11 @@
       stats.lastDt = dt;
       stats.x = st.x;
       stats.y = st.y;
+      // live-page probes can reach the real scene state through stats
+      stats.st = st;
+      stats.crawler = crawler;
+      stats.time = time;
+      stats.E = E;
       ctx.save();
       ctx.scale(dpr, dpr);
       C.draw(ctx, crawler, st, time, w, h, { bg: 'rgba(0,0,0,0)', grid: false });

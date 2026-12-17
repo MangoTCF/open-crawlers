@@ -203,12 +203,19 @@
       var q = wrapPi(Math.atan2(dir[1], dir[0]) - Math.atan2(pd[1], pd[0])) / dt;
       this.angVel[g] = lerp(this.angVel[g], q, hr);
 
-      // lookahead: rotate the rest offset by angVel*lookahead, carry by vel*lookahead
+      // lookahead: rotate the rest offset by angVel*lookahead, carry by
+      // vel*lookahead — but cap the carry at a fraction of the leg's own
+      // length: his carry was a few percent of his frame-unit legs, while
+      // our px-space crawl (150 px/s) would otherwise drag every target
+      // onto the travel axis and collapse the whole fan into one bundle
       var j = this.angVel[g] * cfg.lookahead;
       var cs = Math.cos(j), sn = Math.sin(j);
       var S = rest[0] - A[0], O = rest[1] - A[1];
-      var N = z[0] * cfg.lookahead + S * cs - O * sn;
-      var Nm = z[1] * cfg.lookahead + S * sn + O * cs;
+      var cx = z[0] * cfg.lookahead, cy = z[1] * cfg.lookahead;
+      var cm = Math.hypot(cx, cy), ccap = len * 0.15;
+      if (cm > ccap && cm > 1e-8) { cx *= ccap / cm; cy *= ccap / cm; }
+      var N = cx + S * cs - O * sn;
+      var Nm = cy + S * sn + O * cs;
       var F = Math.hypot(N, Nm);
       var W = F ? Math.min(F, len) / F : 0;
       N *= W; Nm *= W;
@@ -546,6 +553,10 @@
   // place feet (animate), and derive the visual lift from the swing phase —
   // the same ordering the author's frame loop uses.
   function stepGait(t, st, dt, time) {
+    // a zero-dt frame (the overlay's synchronous first call) would divide
+    // by zero in predict and poison every gait array with NaN for good —
+    // skip the tick entirely instead
+    if (!(dt > 0)) return;
     var g = gaitFor(t, st);
     var frame = bodyFrame(t, st, time);
     var cfg = t.cpg || CPG_DEFAULTS;

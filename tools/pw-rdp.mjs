@@ -1,0 +1,11 @@
+import puppeteer from 'puppeteer-core';
+const browser = await puppeteer.connect({ browserWSEndpoint: 'ws://127.0.0.1:8060' });
+const pages = await browser.pages();
+console.log('pages:', pages.length);
+for (const p of pages) console.log('-', p.url());
+const page = pages[0] || (await browser.newPage());
+if (!page.url().startsWith('http')) await page.goto('http://localhost:8787/tools/pw-page.html');
+console.log('using:', page.url());
+const r = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio, ua: navigator.userAgent.slice(0, 60) }));
+console.log(r);
+await browser.disconnect();
