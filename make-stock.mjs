@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 /*
- * Builds stock-bookmarklet.html — a drag-to-toolbar bookmarklet that boots
- * the AUTHOR'S STOCK RUNTIME on any page with a minimal skeleton, for A/B
- * testing the re-implementation against the original. Each click releases
- * a different recorded specimen from a curated stock list. MIT licensed.
- *
- * Firefox truncates bookmarklet URLs at 65,536 chars, and the runtime +
- * full snapshots are far too big to embed — both ride on GitHub raw in
- * stock/ (fetched at click time, localhost:8787 fallback). The payload is
- * only the skeleton builder + fetch loop, a few KB.
+ * Builds both stock-engine transports:
+ *   stock-bookmarklet.html — tiny payload that signals the extension
+ *     (CustomEvent) and falls back to fetching runtime + specimens from
+ *     GitHub raw when no content script answers (works on CSP-lenient pages).
+ *   firefox/stock.js       — the XPI side: boot core + embedded runtime +
+ *     specimens; the content script evals the runtime, which survives any
+ *     page CSP (strict `connect-src 'self'` sites like HN block fetch).
+ * MIT licensed.
  */
 'use strict';
 
@@ -17,6 +16,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const core = fs.readFileSync(path.join(__dirname, 'src/stock-boot-core.js'), 'utf8');
+const runtime = fs.readFileSync(path.join(__dirname, 'stock/stock-runtime.js'), 'utf8');
 
 // ---------------------------------------------------------- stock curation
 // The stock runtime reads the whole snapshot (settings + controls + audio),
@@ -60,13 +61,24 @@ for (const mode of Object.keys(byMode)) {
 }
 
 fs.mkdirSync(path.join(__dirname, 'stock'), { recursive: true });
+const stockJson = JSON.stringify(stock);
+fs.writeFileSync(path.join(__dirname, 'stock/stock-critters.json'), stockJson);
+
+// ------------------------------------------------------- XPI: firefox/stock.js
 fs.writeFileSync(
-  path.join(__dirname, 'stock/stock-critters.json'),
-  JSON.stringify(stock)
+  path.join(__dirname, 'firefox/stock.js'),
+  core +
+  '\nvar STOCK = ' + stockJson + ';\n' +
+  'var RT_SRC = ' + JSON.stringify(runtime) + ';\n' +
+  'window.__ocStockLaunch = function () {\n' +
+  '  var spec = STOCK[Math.floor(Math.random() * STOCK.length)];\n' +
+  '  __ocStockBoot(spec, RT_SRC, true);\n' +
+  '};\n'
 );
 
-// ---------------------------------------------------------------- payload
+// --------------------------------------------- bookmarklet: stock-bookmarklet.html
 const body =
+  core + '\n' +
   `var STOCK_URLS = ['https://raw.githubusercontent.com/MangoTCF/open-crawlers/main/stock/stock-critters.json',` +
   ` 'http://localhost:8787/stock/stock-critters.json'];\n` +
   `var RT_URLS = ['https://raw.githubusercontent.com/MangoTCF/open-crawlers/main/stock/stock-runtime.js',` +
@@ -78,64 +90,23 @@ const body =
   `    return r.text();\n` +
   `  }).then(function (t) { cb(t); }).catch(function () { getStock(base, i + 1, cb); });\n` +
   `}\n` +
-  `function __ocStockBoot(spec, src) {\n` +
-  `  ['generator-viewport', 'spider-cage', 'crawler-data', 'crawler-runtime',` +
-  `   'feed', 'generator-grid', 'generator-dim', 'generator-spider',` +
-  `   'crawler-canvas', 'oc-stock-chip'].forEach(function (id) {\n` +
-  `    var el = document.getElementById(id); if (el) el.remove();\n` +
+  `function fetchBoot() {\n` +
+  `  getStock(STOCK_URLS, 0, function (stockText) {\n` +
+  `    if (!stockText) { alert('OpenCrawlers stock engine: could not fetch the specimen list (' + STOCK_URLS[0] + ')'); return; }\n` +
+  `    var STOCK = JSON.parse(stockText);\n` +
+  `    var spec = STOCK[Math.floor(Math.random() * STOCK.length)];\n` +
+  `    getStock(RT_URLS, 0, function (src) {\n` +
+  `      if (!src) { alert('OpenCrawlers stock engine: could not fetch the runtime (' + RT_URLS[0] + ')'); return; }\n` +
+  `      __ocStockBoot(spec, src, false);\n` +
+  `    });\n` +
   `  });\n` +
-  `  var vp = document.createElement('div');\n` +
-  `  vp.id = 'generator-viewport';\n` +
-  `  vp.setAttribute('data-initializing', '');\n` +
-  `  var mwt = document.createElement('div'); mwt.id = 'mw-content-text';\n` +
-  `  var po = document.createElement('div'); po.className = 'mw-parser-output';\n` +
-  `  var h = document.createElement('h1'); h.id = 'firstHeading'; h.textContent = spec.name;\n` +
-  `  var p1 = document.createElement('p'); p1.textContent = 'Stock-engine specimen, released by OpenCrawlers.';\n` +
-  `  po.appendChild(h); po.appendChild(p1);\n` +
-  `  mwt.appendChild(po); vp.appendChild(mwt); document.body.appendChild(vp);\n` +
-  `  var cage = document.createElement('div'); cage.id = 'spider-cage';\n` +
-  `  cage.setAttribute('aria-hidden', 'true'); document.body.appendChild(cage);\n` +
-  `  var feed = document.createElement('div'); feed.id = 'feed';\n` +
-  `  feed.setAttribute('data-page-species', spec.mode);\n` +
-  `  var fi = document.createElement('div'); fi.setAttribute('data-page-species', spec.mode);\n` +
-  `  var sec = document.createElement('section');\n` +
-  `  var h2 = document.createElement('h2'); h2.textContent = 'Ecology';\n` +
-  `  var pp = document.createElement('p'); pp.textContent = 'Feed content.';\n` +
-  `  sec.appendChild(h2); sec.appendChild(pp); fi.appendChild(sec); feed.appendChild(fi);\n` +
-  `  document.body.appendChild(feed);\n` +
-  `  var data = document.createElement('script');\n` +
-  `  data.type = 'application/json'; data.id = 'crawler-data';\n` +
-  `  data.textContent = JSON.stringify(spec);\n` +
-  `  document.body.appendChild(data);\n` +
-  `  var chip = document.createElement('div');\n` +
-  `  chip.id = 'oc-stock-chip';\n` +
-  `  chip.style.cssText = 'position:fixed;bottom:10px;right:10px;z-index:2147483646;' +\n` +
-  `    'background:rgba(10,10,14,.85);color:#ffd166;font:12px monospace;' +\n` +
-  `    'padding:6px 10px;border-radius:8px;pointer-events:none;';\n` +
-  `  chip.textContent = 'stock engine \\u00b7 ' + spec.name;\n` +
-  `  document.body.appendChild(chip);\n` +
-  `  var rt = document.createElement('script'); rt.id = 'crawler-runtime';\n` +
-  `  rt.textContent = src; document.body.appendChild(rt);\n` +
-  `  var tries = 0;\n` +
-  `  (function enterCanvas() {\n` +
-  `    var b = document.getElementById('cage-expand');\n` +
-  `    if (!b) {\n` +
-  `      var all = document.querySelectorAll('.crawler-canvas-button');\n` +
-  `      for (var q = 0; q < all.length; q++) if (all[q].id !== 'canvas-exit') { b = all[q]; break; }\n` +
-  `    }\n` +
-  `    if (b) { b.click(); return; }\n` +
-  `    if (tries++ < 25) setTimeout(enterCanvas, 300);\n` +
-  `  })();\n` +
   `}\n` +
-  `getStock(STOCK_URLS, 0, function (stockText) {\n` +
-  `  if (!stockText) { alert('OpenCrawlers stock engine: could not fetch the specimen list (' + STOCK_URLS[0] + ')'); return; }\n` +
-  `  var STOCK = JSON.parse(stockText);\n` +
-  `  var spec = STOCK[Math.floor(Math.random() * STOCK.length)];\n` +
-  `  getStock(RT_URLS, 0, function (src) {\n` +
-  `    if (!src) { alert('OpenCrawlers stock engine: could not fetch the runtime (' + RT_URLS[0] + ')'); return; }\n` +
-  `    __ocStockBoot(spec, src);\n` +
-  `  });\n` +
-  `});`;
+  // prefer the extension (works under strict CSP); fall back to fetch
+  // when no content script answers within a moment
+  `window.dispatchEvent(new CustomEvent('oc-stock'));\n` +
+  `setTimeout(function () {\n` +
+  `  if (!document.getElementById('oc-stock-chip')) fetchBoot();\n` +
+  `}, 600);`;
 
 const uri = 'javascript:' + encodeURIComponent(
   `(function(){try{${body}\n}catch(err){alert('OpenCrawlers stock engine blew up: ' + err.message);}})(); void 0;`
@@ -165,13 +136,15 @@ const html = `<!doctype html>
   recorded specimen (${stock.length} curated: spiders, centipeds, bugs). For
   A/B testing against the re-implementation — each click releases a different
   one, named on the corner chip.</p>
-  <p>Runtime and specimens are fetched from GitHub raw at click time
-  (localhost:8787 fallback), keeping the bookmarklet well under Firefox's
-  64 KB URL cap. Payload: <code>${(uri.length / 1024).toFixed(1)} KB</code>.</p>
+  <p>With the OpenCrawlers extension installed the runtime ships inside it
+  (works under strict page CSP); without it, the bookmarklet fetches runtime
+  and specimens from GitHub raw (localhost:8787 fallback), which needs a
+  CSP-lenient page. Payload: <code>${(uri.length / 1024).toFixed(1)} KB</code>.</p>
 </div>
 </body>
 </html>
 `;
 
 fs.writeFileSync(path.join(__dirname, 'stock-bookmarklet.html'), html);
-console.log('wrote stock-bookmarklet.html (' + (uri.length / 1024).toFixed(1) + ' KB payload, ' + stock.length + ' specimens, ' + (fs.statSync(path.join(__dirname, 'stock/stock-critters.json')).size / 1024).toFixed(0) + ' KB data file)');
+console.log('wrote stock-bookmarklet.html (' + (uri.length / 1024).toFixed(1) + ' KB payload) + firefox/stock.js (' +
+  (fs.statSync(path.join(__dirname, 'firefox/stock.js')).size / 1024).toFixed(0) + ' KB)');

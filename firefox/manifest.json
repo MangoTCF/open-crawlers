@@ -22,7 +22,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["engine.js", "render-canvas.js", "overlay.js", "content.js"],
+      "js": ["engine.js", "render-canvas.js", "overlay.js", "stock.js", "content.js"],
       "run_at": "document_idle"
     }
   ]

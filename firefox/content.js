@@ -8,6 +8,13 @@ document.documentElement.setAttribute('data-open-crawlers', 'loaded');
 
 let handle = null;
 
+// 🏛 Stock engine bookmarklet: dispatches an 'oc-stock' CustomEvent on the
+// window; stock.js (same isolated world) evals the embedded runtime, which
+// survives strict page CSPs that block fetch/XHR entirely.
+window.addEventListener('oc-stock', () => {
+  if (window.__ocStockLaunch) window.__ocStockLaunch();
+});
+
 browser.runtime.onMessage.addListener(msg => {
   if (!msg || msg.type !== 'toggle') return undefined;
   if (handle) {
