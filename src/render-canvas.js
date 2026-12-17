@@ -10,6 +10,9 @@
     var s = root.OpenCrawlers.scene(crawler, state, time);
 
     ctx.save();
+    // always erase first — a fully transparent bg fill is a no-op, so
+    // transparent-bg callers (page overlay) would otherwise smear trails
+    ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = opts.bg || s.bg;
     ctx.fillRect(0, 0, w, h);
 

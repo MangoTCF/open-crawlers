@@ -74,9 +74,10 @@
   ];
 
   function fanSpread(count) {
-    // radians, relative to heading, front -> back
+    // radians, relative to heading, front -> back per side
+    // (mirrored to the other side by the caller) — a real spider stance
     var fans = [];
-    for (var i = 0; i < count; i++) fans.push(-1.1 + i * (1.8 / Math.max(1, count - 1)));
+    for (var i = 0; i < count; i++) fans.push(-0.5 + i * (2.3 / Math.max(1, count - 1)));
     return fans;
   }
 
@@ -377,7 +378,7 @@
     } else {
       var perSide = kind === 'anomaly' && rng() < 0.5 ? 6 : 4;
       t.hipR     = range(rng, 9, 17);
-      t.reach   = range(rng, 30, 62) * (t.hipR / 13);
+      t.reach   = t.hipR * range(rng, 2.0, 3.2);   // legs ~2-3x the body radius
       t.bodyR   = t.hipR * range(rng, 0.9, 1.3);
       t.abdomenR = t.hipR * range(rng, 1.1, 1.9);
       t.eyeCount = Math.round(range(rng, 2, 8));
@@ -445,7 +446,7 @@
     } else {
       var perSide = clamp(Math.round(s.legs_per_side || 4), 2, 7);
       t.hipR = clamp((s.body_width || 0.35) * 22, 6, 16);
-      t.reach = clamp((s.leg_scale || 0.6) * 60, 26, 90) * (t.hipR / 10);
+      t.reach = t.hipR * (1.2 + (s.leg_scale || 0.6) * 0.9); // leg span scales with body
       t.bodyR = t.hipR * 1.1;
       t.abdomenR = t.hipR * 1.5;
       t.fans = fanSpread(perSide);

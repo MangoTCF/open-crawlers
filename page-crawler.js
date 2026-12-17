@@ -54,7 +54,6 @@
       if (!entered && st.x > 0) entered = true;
       ctx.save();
       ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, w, h); // transparent bg paints nothing — erase explicitly
       C.draw(ctx, crawler, st, time, w, h, { bg: 'rgba(0,0,0,0)', grid: false });
       ctx.restore();
       raf = requestAnimationFrame(loop);

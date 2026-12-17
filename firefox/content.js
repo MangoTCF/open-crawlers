@@ -1,12 +1,10 @@
-/* Content script: owns one crawler overlay per tab. */
+/* Content script: owns one crawler overlay per tab.
+ * engine.js / render-canvas.js / overlay.js load before this via the
+ * manifest's content_scripts list (shared DOM, isolated JS scope). */
 'use strict';
 
-// visible proof that the content script ran (shared DOM, isolated JS scope)
+// visible proof that the content script ran
 document.documentElement.setAttribute('data-open-crawlers', 'loaded');
-
-importScripts('engine.js', 'overlay.js');
-
-
 
 let handle = null;
 
