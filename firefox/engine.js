@@ -74,10 +74,12 @@
   ];
 
   function fanSpread(count) {
-    // radians, relative to heading, front -> back per side
-    // (mirrored to the other side by the caller) — a real spider stance
+    // radians, relative to heading, front -> back on ONE side
+    // (0.3..2.3 rad ≈ 17°..132°: front-quarter to rear-quarter), mirrored
+    // to the other side by the caller — a real spider stance. A fan that
+    // crosses the heading axis makes every leg point sideways/up.
     var fans = [];
-    for (var i = 0; i < count; i++) fans.push(-0.5 + i * (2.3 / Math.max(1, count - 1)));
+    for (var i = 0; i < count; i++) fans.push(0.3 + i * (2.0 / Math.max(1, count - 1)));
     return fans;
   }
 
@@ -661,7 +663,9 @@
         this.pending[i] = 0; this.outPending[i] = 0;
         for (var e = 0; e < this.len; e++) {
           var v = Math.max(a[this.len - 1 - e], o[e]);
-          r[e] = Math.max(v, 0.33 * v + 0.67 * r[e]);
+          // shorter tail than the author's 0.67 persistence — with a step
+          // landing every second per leg, the old tail kept every leg lit
+          r[e] = Math.max(v, 0.3 * v + 0.55 * r[e]);
         }
       }
     }

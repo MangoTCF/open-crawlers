@@ -30,8 +30,9 @@
     for (var i = 0; i < s.strokes.length; i++) {
       var st = s.strokes[i];
       var glow = st.glow || 0;
-      ctx.strokeStyle = glow > 0.02 ? s.glowColor : s.legColor;
-      ctx.lineWidth = st.w * (1 + glow * 2.5);
+      var lit = glow > 0.15;
+      ctx.strokeStyle = lit ? s.glowColor : s.legColor;
+      ctx.lineWidth = st.w * (1 + (lit ? glow * 1.2 : 0));
       ctx.beginPath();
       ctx.moveTo(st.x1, st.y1);
       ctx.lineTo(st.x2, st.y2);
@@ -42,7 +43,7 @@
     for (var j = 0; j < s.joints.length; j++) {
       var jt = s.joints[j];
       var jg = jt.glow || 0;
-      ctx.fillStyle = jg > 0.02 ? s.glowColor : s.jointColor;
+      ctx.fillStyle = jg > 0.15 ? s.glowColor : s.jointColor;
       ctx.beginPath();
       ctx.arc(jt.x, jt.y, jt.r, 0, Math.PI * 2);
       ctx.fill();
