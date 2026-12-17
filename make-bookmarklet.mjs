@@ -15,8 +15,28 @@ const engine = fs.readFileSync(path.join(__dirname, 'src/engine.js'), 'utf8');
 const canvas = fs.readFileSync(path.join(__dirname, 'src/render-canvas.js'), 'utf8');
 const overlay = fs.readFileSync(path.join(__dirname, 'page-crawler.js'), 'utf8');
 
+// runtime self-diagnostics: rAF tick counter + captured window errors,
+// surfaced as a tiny corner chip so we can see what a page does to us
+const debug = `
+var __ocDbg = window.__ocDebug = { ticks: 0, err: null, attached: 0 };
+window.addEventListener('error', function (e) {
+  __ocDbg.err = String((e && (e.message || e)) || 'unknown');
+});
+(function __ocCount() { __ocDbg.ticks++; requestAnimationFrame(__ocCount); })();
+var __ocChip = document.createElement('div');
+__ocChip.style.cssText =
+  'position:fixed;bottom:10px;right:10px;z-index:2147483646;' +
+  'background:rgba(10,10,14,.85);color:#10ffaf;font:12px monospace;' +
+  'padding:6px 10px;border-radius:8px;pointer-events:none;';
+setInterval(function () {
+  __ocChip.textContent = 'raf ' + __ocDbg.ticks +
+    (__ocDbg.err ? ' \\u00b7 err: ' + __ocDbg.err : '');
+}, 500);
+document.body.appendChild(__ocChip);
+`;
+
 const body =
-  `${engine}\n${canvas}\n${overlay}\n` +
+  `${engine}\n${canvas}\n${overlay}\n${debug}\n` +
   `OpenCrawlerOverlay.attach(OpenCrawlers.generate(Date.now() >>> 0));`;
 
 const uri = 'javascript:' + encodeURIComponent(

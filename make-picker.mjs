@@ -16,6 +16,11 @@ const engine = fs.readFileSync(path.join(__dirname, 'src/engine.js'), 'utf8');
 const canvas = fs.readFileSync(path.join(__dirname, 'src/render-canvas.js'), 'utf8');
 const overlay = fs.readFileSync(path.join(__dirname, 'page-crawler.js'), 'utf8');
 
+// runtime self-diagnostics: rAF tick counter + captured window errors,
+// surfaced as a tiny corner chip so we can see what a page does to us
+const debug = fs.readFileSync(path.join(__dirname, 'make-bookmarklet.mjs'), 'utf8')
+  .match(/const debug = `([\s\S]*?)`;/)[1];
+
 const pickUi = `
 var MID = '__openCrawlersMenu';
 var menu = document.getElementById(MID);
@@ -44,6 +49,7 @@ KINDS.forEach(function (k) {
     if (handle) { handle.detach(); handle = null; }
     var crawler = OpenCrawlers.generate(Date.now() >>> 0, k[1]);
     handle = OpenCrawlerOverlay.attach(crawler);
+    if (window.__ocDebug) window.__ocDebug.attached++;
     menu.remove();
   };
   menu.appendChild(b);
@@ -58,7 +64,7 @@ menu.appendChild(x);
 document.body.appendChild(menu);
 `;
 
-const body = `${engine}\n${canvas}\n${overlay}\n${pickUi}`;
+const body = `${engine}\n${canvas}\n${overlay}\n${debug}\n${pickUi}`;
 
 const uri = 'javascript:' + encodeURIComponent(
   `(function(){try{${body}\n}catch(err){alert('OpenCrawlers blew up: ' + err.message);}})(); void 0;`
