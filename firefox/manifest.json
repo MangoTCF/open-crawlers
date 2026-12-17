@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "OpenCrawlers",
+  "version": "1.0.0",
+  "description": "Release a procedural crawler onto any page. An open-source re-homing of Crawlers by Slava Rybin (no chain involved).",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "crawlers@open-crawlers.local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "icons": {
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

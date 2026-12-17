@@ -1,0 +1,4 @@
+reference/
+out/
+node_modules/
+*.log
