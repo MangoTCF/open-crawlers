@@ -31,7 +31,7 @@
       var st = s.strokes[i];
       var glow = st.glow || 0;
       ctx.strokeStyle = glow > 0.02 ? s.glowColor : s.legColor;
-      ctx.lineWidth = st.w * (1 + glow * 1.5);
+      ctx.lineWidth = st.w * (1 + glow * 2.5);
       ctx.beginPath();
       ctx.moveTo(st.x1, st.y1);
       ctx.lineTo(st.x2, st.y2);

@@ -642,7 +642,9 @@
   };
 
   StyleAnimation.prototype.step = function (dt) {
-    this.time += 60 * dt;
+    // shift the waves at ~10 Hz, not per frame — per-frame shifting decays
+    // the flash to nothing inside a tenth of a second (invisible at 60 fps)
+    this.time += dt * 10;
     while (this.time >= 1 - 1e-9) {
       this.time = Math.max(0, this.time - 1);
       var toggle = (++this.frame) % 2 === 0;
@@ -690,8 +692,16 @@
     for (var i = 0; i < hips.length; i++) {
       var hip = hips[i], foot = feet[i];
       var reachLen = foot.reach || t.reach || t.legReach || 30;
-      var segLen = (reachLen * 1.02) / (nPts - 1);
-      var chain = solveLegChain(hip, foot, nPts, segLen, t.legBend * (foot.side || 1));
+      var total = reachLen * 1.02;
+      var segLen = total / (nPts - 1);
+      // clamp the solve target into the chain's reach band — otherwise a
+      // near foot folds the chain back on itself (strokes pointing
+      // nowhere). The dot stays on the true foot.
+      var dx = foot.x - hip.x, dy = foot.y - hip.y;
+      var d = Math.max(1e-6, Math.hypot(dx, dy));
+      var cd = clamp(d, total * 0.2, total * 0.98);
+      var tgt = { x: hip.x + (dx / d) * cd, y: hip.y + (dy / d) * cd };
+      var chain = solveLegChain(hip, tgt, nPts, segLen, t.legBend * (foot.side || 1));
       var res = style ? style.res[i] : null;
       for (var k = 0; k < nPts - 1; k++) {
         s.strokes.push({
