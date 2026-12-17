@@ -7,10 +7,13 @@
  *   fromSnapshot(s) — the original Crawlers parameter set harvested from
  *                     Slava Rybin's artwork pages (daily.xyz / OpenSea),
  *                     re-driven by this engine. Names, colors, anatomy and
- *                     gait character come from the original settings; the
- *                     motion model is our own approximation (step-cycle CPG
- *                     with neighbor/side coupling) of the original Tegotae
- *                     system.
+ *                     every gait knob come from the original settings; the
+ *                     motion core is a 2D re-implementation of the author's
+ *                     leg stepper — phase-coupled oscillators with
+ *                     neighbour/side coupling, speed-scaled swing rate,
+ *                     lookahead foot targets, lift eligibility and learned
+ *                     stance lengths (Tegotae-style, cf. Ijspeert 2007 /
+ *                     Owaki 2017). Same parameter names, our own code.
  *
  * Exposed as `OpenCrawlers` (browser global) or via require() (Node).
  */
@@ -77,6 +80,259 @@
     return fans;
   }
 
+  // ------------------------------------------------------------ leg CPG
+  // Re-implementation of the author's leg stepper: per-leg phase
+  // oscillators whose rate scales with body speed, coupled between
+  // neighbours (metachronal wave) and across sides, with lookahead foot
+  // targets, lift eligibility, learned stance lengths, and swing phases
+  // smoothstep-interpolated toward the live target while stance phases
+  // hold the planted foot. Rates are normalised to seconds; the original
+  // worked in frame units.
+  //
+  // Default values are the author's own UI defaults (min/max/value rows
+  // in his Stepping/CPG control set).
+
+  var CPG_DEFAULTS = {
+    restLength: 0.637, restDamping: 0.1, lookahead: 0.251,
+    liftLength: 1, liftAngle: 1, targetAngle: 1,
+    livePosDamping: 0.2, liveRotDamping: 0.2,
+    swingRate: 4, minSwingRate: 1, stanceMultiplier: 0.29,
+    stanceRecovery: 0.01, stanceLearning: 0.2,
+    coupling: 1, coupleNeighbors: 0.5, coupleSides: 0.5
+  };
+
+  function cpgOf(overrides) {
+    var c = {};
+    for (var k in CPG_DEFAULTS) c[k] = CPG_DEFAULTS[k];
+    if (overrides) for (var o in overrides) if (overrides[o] != null && isFinite(overrides[o])) c[o] = overrides[o];
+    return c;
+  }
+
+  function num(v, d) { return typeof v === 'number' && isFinite(v) ? v : d; }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function wrapPi(v) { return ((v + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI; }
+  function damp(e, t) { return 1 - Math.pow(1 - e, t); }
+  function lerp(a, b, u) { return a + (b - a) * u; }
+  function copy2(e, t) { e[0] = t[0] || 0; e[1] = t[1] || 0; }
+
+  // his phase_coupling: a wrap-aware error signal; exactly half a cycle
+  // off means "trust the sign", otherwise double the offset
+  function phaseCoupling(diff, sign) {
+    var i = diff - Math.round(diff);
+    return Math.abs(i) === 0.5 ? sign : 2 * i;
+  }
+
+  function arr(n, v) { var a = new Array(n); for (var i = 0; i < n; i++) a[i] = v || 0; return a; }
+  function vecs(n) { var a = new Array(n); for (var i = 0; i < n; i++) a[i] = [0, 0]; return a; }
+
+  function LegGait(n, cfg, initStance) {
+    this.n = n; this.cfg = cfg;
+    this.rest = vecs(n); this.prevRest = vecs(n);
+    this.live = vecs(n); this.target = vecs(n);
+    this.prevTarget = vecs(n); this.planted = vecs(n); this.localStart = vecs(n);
+    this.latched = vecs(n);
+    this.restVel = vecs(n); this.bodyVel = vecs(n); this.moveDir = vecs(n);
+    this.restDir = vecs(n); this.prevBody = vecs(n); this.prevDir = vecs(n);
+    this.angVel = arr(n);
+    this.phase = arr(n, 0.171); this.coupledPhase = arr(n); this.baseRate = arr(n);
+    this.beta = arr(n); this.isSwing = arr(n); this.prevSwing = arr(n);
+    this.prevStance = arr(n); this.extLift = arr(n); this.swing = arr(n);
+    this.swingDone = arr(n); this.lift = arr(n);
+    this.timer = arr(n); this.coupling = arr(n);
+    this.stanceLength = arr(n, initStance || 20);
+    this.speed = 0; this.autoLength = initStance || 20; this.meanLength = initStance || 20;
+    this.reachScale = 25;
+    this.ready = false;
+  }
+
+  // Per-frame target prediction — our 2D re-implementation of the author's
+  // predict(): rest points laid along each leg's reach, rest/body velocities
+  // damped out of the anchors' motion, rest directions rotated toward travel,
+  // then a lookahead live target: the rest offset carried by body velocity
+  // and rotated by angular velocity, its angle clamped to the leg's fan
+  // (target_angle), scaled to leg length. Lift eligibility: a target too
+  // close to the body or off-fan by lift_angle*PI counts as a lifted step.
+  // World px, seconds throughout (his code mixed frame and unit spaces).
+  LegGait.prototype.predict = function (frame, cfg, dt) {
+    var n = this.n, o = 60 * dt;
+    if (!this.ready) {
+      // first tick: no motion history yet — snap prevRest to the anchors
+      for (var w = 0; w < n; w++) {
+        copy2(this.prevRest[w], frame.anchors[w]);
+        copy2(this.prevDir[w], frame.dirs[w]);
+        copy2(this.restDir[w], frame.dirs[w]);
+      }
+    }
+    var l = damp(cfg.restDamping, o);
+    var hp = damp(clamp01(cfg.livePosDamping), o);
+    var hr = damp(clamp01(cfg.liveRotDamping), o);
+    var speedAcc = 0;
+    for (var g = 0; g < n; g++) {
+      var A = frame.anchors[g];
+
+      // rest point at a fraction of the leg's reach (recomputed first —
+      // velocities measure rest-to-rest, the author's own order)
+      var len = frame.reach[g], d = frame.dirs[g];
+      var rest = this.rest[g];
+      rest[0] = A[0] + d[0] * len * cfg.restLength;
+      rest[1] = A[1] + d[1] * len * cfg.restLength;
+
+      var p = this.restVel[g], u = this.prevRest[g];
+      var bx = rest[0] - u[0], by = rest[1] - u[1];
+      p[0] = lerp(p[0], bx / o, l);
+      p[1] = lerp(p[1], by / o, l);
+      speedAcc += 60 * Math.hypot(p[0], p[1]);
+
+      var v = this.moveDir[g], mag = Math.hypot(bx, by);
+      if (mag > 0.01) { v[0] = bx / mag; v[1] = by / mag; }
+
+      var rd = this.restDir[g];
+      var E = Math.atan2(rd[1], rd[0]);
+      var travel = Math.atan2(by, bx);
+      var k = Math.atan2(v[1], v[0]) + 0.2 * wrapPi(Math.atan2(rest[1] - A[1], rest[0] - A[0]) - Math.atan2(v[1], v[0]));
+      E = E + wrapPi(k - E) * damp(0.05, o);
+      rd[0] = Math.cos(E); rd[1] = Math.sin(E);
+
+      var z = this.bodyVel[g];
+      z[0] = lerp(z[0], bx / dt, hp);
+      z[1] = lerp(z[1], by / dt, hp);
+      var dir = frame.dirs[g], pd = this.prevDir[g];
+      var q = wrapPi(Math.atan2(dir[1], dir[0]) - Math.atan2(pd[1], pd[0])) / dt;
+      this.angVel[g] = lerp(this.angVel[g], q, hr);
+
+      // lookahead: rotate the rest offset by angVel*lookahead, carry by vel*lookahead
+      var j = this.angVel[g] * cfg.lookahead;
+      var cs = Math.cos(j), sn = Math.sin(j);
+      var S = rest[0] - A[0], O = rest[1] - A[1];
+      var N = z[0] * cfg.lookahead + S * cs - O * sn;
+      var Nm = z[1] * cfg.lookahead + S * sn + O * cs;
+      var F = Math.hypot(N, Nm);
+      var W = F ? Math.min(F, len) / F : 0;
+      N *= W; Nm *= W;
+
+      // clamp its angle to +-target_angle*PI around the rest direction,
+      // then scale onto the leg vector (base -> tip)
+      var U = d[0] * len, L = d[1] * len, H = len || 1;
+      var R = cfg.targetAngle * Math.PI;
+      var V = E + clamp(wrapPi(Math.atan2(Nm, N) - E), -R, R) - Math.atan2(L, U);
+      var J = Math.hypot(N, Nm);
+      var G = J / H;
+      var X = Math.cos(V), Y = Math.sin(V);
+      var live = this.live[g];
+      live[0] = A[0] + (U * X - L * Y) * G;
+      live[1] = A[1] + (U * Y + L * X) * G;
+
+      // lift eligibility against the previous target
+      var tg = this.target[g];
+      var dx = tg[0] - A[0], dy = tg[1] - A[1];
+      var dist = Math.hypot(dx, dy);
+      var angOff = Math.abs(wrapPi(Math.atan2(L, U) - Math.atan2(dy, dx)));
+      this.extLift[g] =
+        (len - dist <= 1 - cfg.liftLength) || angOff >= cfg.liftAngle * Math.PI ? 1 : 0;
+
+      copy2(u, rest);
+      copy2(this.prevBody[g], A);
+      copy2(pd, dir);
+    }
+    this.speed = speedAcc / n;
+    this.ready = true;
+  };
+
+  // Swing rate in cycles per second. The author's max(60*min, speed*rate/2)
+  // lived in frame units over a normalised body; ours calibrates body
+  // travel-per-second against leg reach so speeds read the same.
+  LegGait.prototype.swingRateHz = function (cfg) {
+    var calib = this.reachScale || 25;
+    return Math.max(cfg.minSwingRate, (this.speed * cfg.swingRate) / (2 * calib));
+  };
+
+  // Phase-coupled oscillators, verbatim structure: swing phases run fast
+  // (rate scales with body speed), stance phases creep slowly at a rate
+  // set by the learned stance length; neighbour and side coupling pull the
+  // phases together; a leg may only leave stance if lift-eligible.
+  LegGait.prototype.advanceCpg = function (cfg, dt) {
+    var n = this.n, a = n / 2, speed = this.speed;
+    var r = this.swingRateHz(cfg);
+    var o = ((speed || 1) / (r || 1)) * 0.5 * cfg.stanceMultiplier;
+    var l = this.autoLength / (this.autoLength + o || 1);
+    var h = 0.5 * speed / (this.autoLength || 1) * cfg.stanceMultiplier;
+    for (var e = 0; e < n; e++) {
+      var ph = this.phase[e];
+      this.beta[e] = l;
+      this.coupledPhase[e] = ph >= 0.5
+        ? l + (1 - l) * clamp01(2 * ph - 1)
+        : l * clamp01(2 * ph);
+      this.baseRate[e] = ph >= 0.5 ? r : h;
+    }
+    var total = 0;
+    for (var rr = 0; rr < n; rr++) {
+      var cp = this.coupledPhase[rr];
+      var loc = rr % a;
+      var nCount = (loc > 0 ? 1 : 0) + (loc < a - 1 ? 1 : 0);
+      var d = loc % 2 ? -1 : 1;
+      var gsum = 0;
+      if (loc > 0) gsum += phaseCoupling(this.coupledPhase[rr - 1] - cp + cfg.coupleNeighbors, d);
+      if (loc < a - 1) gsum += phaseCoupling(this.coupledPhase[rr + 1] - cp - cfg.coupleNeighbors, d);
+      if (nCount) gsum /= nCount;
+      var side = rr < a ? 1 : -1;
+      var u = phaseCoupling(this.coupledPhase[(rr + a) % n] - cp + side * cfg.coupleSides, side);
+      var p = lerp(gsum, u, 0.5);
+      var m = 1 + lerp(this.coupling[rr], p, 0.5) * cfg.coupling;
+      var f = this.phase[rr];
+      var nx = f + m * this.baseRate[rr] * dt;
+      var wasStance = f < 0.5;
+      var b = nx >= 1 && f >= 0.5 ? 0 : ((nx % 1) + 1) % 1;
+      // Tegotae gate: a leg in stance only steps out if it is allowed to lift
+      if (wasStance && (this.extLift[rr] || (nx >= 0.5 && f < 0.5))) b = 0.5;
+      this.phase[rr] = b;
+      this.swing[rr] = clamp01(2 * b - 1);
+      this.swingDone[rr] = nx >= 1 ? 1 : 0;
+      this.isSwing[rr] = b >= 0.5 ? 1 : 0;
+      var w = b < 0.5 ? 1 : 0;
+      if (w && !this.prevStance[rr]) this.timer[rr] = 0;
+      if (wasStance) this.timer[rr] += speed * dt; // px walked while planted
+      var v = this.stanceLength[rr];
+      if (this.extLift[rr] && this.prevStance[rr]) {
+        v = lerp(v, this.timer[rr], cfg.stanceLearning);
+      }
+      this.stanceLength[rr] = lerp(v, this.autoLength, damp(cfg.stanceRecovery, 60 * dt));
+      total += this.stanceLength[rr];
+      this.prevStance[rr] = w;
+      this.coupling[rr] = p;
+    }
+    this.autoLength = this.meanLength;
+    this.meanLength = lerp(this.meanLength, total / n, damp(0.02, 60 * dt));
+  };
+
+  // Foot placement, the author's animate(): at swing onset the current
+  // target is recorded in the rest frame; while swinging, the foot
+  // smoothstep-interpolates toward the live target; while planted it holds
+  // the planted point (world-locked — feet stick to the ground).
+  LegGait.prototype.animate = function () {
+    for (var e = 0; e < this.n; e++) {
+      var rest = this.rest[e], rd = this.restDir[e], live = this.live[e];
+      var ls = this.localStart[e], tg = this.target[e], pl = this.planted[e];
+      if (this.isSwing[e] && !this.prevSwing[e]) {
+        copy2(this.prevTarget[e], tg);
+        var a = tg[0] - rest[0], b = tg[1] - rest[1];
+        ls[0] = a * rd[0] + b * rd[1];
+        ls[1] = rd[0] * b - rd[1] * a;
+      }
+      if (!this.isSwing[e] && this.prevSwing[e]) copy2(pl, live);
+      var ox = rest[0] + ls[0] * rd[0] - ls[1] * rd[1];
+      var oy = rest[1] + ls[0] * rd[1] + ls[1] * rd[0];
+      var h = this.swing[e];
+      var c = h * h * (3 - 2 * h); // smoothstep
+      if (this.isSwing[e]) {
+        tg[0] = lerp(ox, live[0], c);
+        tg[1] = lerp(oy, live[1], c);
+      } else {
+        tg[0] = pl[0]; tg[1] = pl[1];
+      }
+      this.prevSwing[e] = this.isSwing[e];
+    }
+  };
+
   // ------------------------------------------------------------- generation
 
   // Procedural creature traits from a seed (number or string).
@@ -99,6 +355,16 @@
     t.phaseOff = rng();                   // gait phase offset
     t.coupleNeighbors = range(rng, 0.2, 0.8); // Tegotae-flavoured coupling
     t.coupleSides = range(rng, 0.2, 0.8);
+    t.cpg = cpgOf({
+      swingRate: range(rng, 2.5, 5.5),
+      minSwingRate: range(rng, 0.6, 1.4),
+      stanceMultiplier: range(rng, 0.2, 0.5),
+      lookahead: range(rng, 0.1, 0.35),
+      restLength: range(rng, 0.5, 0.9),
+      coupleNeighbors: t.coupleNeighbors,
+      coupleSides: t.coupleSides
+    });
+    t.stepHeight = t.lift;
 
     if (kind === 'myriapod') {
       t.segCount = Math.round(range(rng, 9, 26));
@@ -150,6 +416,22 @@
       coupleSides: s.target_couple_sides != null ? s.target_couple_sides : 0.5,
       snapshot: true
     };
+    // Every gait knob straight from the recorded settings
+    t.cpg = cpgOf({
+      restLength: s.target_rest_length, restDamping: s.target_rest_damping,
+      lookahead: s.target_lookahead, liftLength: s.target_lift_length,
+      liftAngle: s.target_lift_angle, targetAngle: s.target_target_angle,
+      livePosDamping: s.target_live_position_damping,
+      liveRotDamping: s.target_live_rotation_damping,
+      swingRate: s.target_swing_rate, minSwingRate: s.target_min_swing_rate,
+      stanceMultiplier: s.target_stance_multiplier,
+      stanceRecovery: s.target_stance_recovery,
+      stanceLearning: s.target_stance_learning,
+      coupling: s.target_coupling,
+      coupleNeighbors: s.target_couple_neighbors,
+      coupleSides: s.target_couple_sides
+    });
+    t.stepHeight = clamp((s.step_height != null ? s.step_height : 0.15) * 40, 2, 26);
 
     if (t.kind === 'myriapod') {
       // original counts segments per side; one leg pair per drawn segment
@@ -173,18 +455,96 @@
     return t;
   }
 
-  // ------------------------------------------------------------ step cycle
+  // ------------------------------------------------------------ body frame
+  // Leg anchors, rest directions and reach lengths for every leg, in
+  // side-major order (all of side A front->back, then all of side B) — the
+  // layout the CPG's neighbour/side coupling expects (r and r+n/2 are the
+  // same segment on opposite sides, r±1 are neighbours along a side).
 
-  // One leg's step cycle. Returns {along, lift} in px.
-  // Stance plants the foot; swing moves it forward with lift.
-  function stepCycle(t, c) {
-    var duty = 0.62;
-    if (c < duty) return { along: -0.5 * t.stride, lift: 0 };
-    var u = (c - duty) / (1 - duty);
-    return {
-      along: (-0.5 + smooth(u)) * t.stride,
-      lift: Math.sin(u * Math.PI) * t.lift
-    };
+  function legCount(t) {
+    return (t.kind === 'myriapod' ? t.segCount : t.fans.length) * 2;
+  }
+
+  function bodyFrame(t, st, time) {
+    var perSide = t.kind === 'myriapod' ? t.segCount : t.fans.length;
+    var n = perSide * 2;
+    var anchors = vecs(n), dirs = vecs(n), reach = arr(n);
+    var segs = null;
+    if (t.kind === 'myriapod') {
+      segs = [];
+      var px = st.x, py = st.y, theta = st.heading;
+      for (var i = 0; i < t.segCount; i++) {
+        segs.push({ x: px, y: py, theta: theta });
+        theta += Math.sin(time * t.gaitHz * 0.8 + i * 0.55) * t.undul;
+        px -= Math.cos(theta) * t.segLen;
+        py -= Math.sin(theta) * t.segLen;
+      }
+    }
+    for (var si = 0; si < 2; si++) {
+      var side = si === 0 ? -1 : 1;
+      for (var k = 0; k < perSide; k++) {
+        var r = si * perSide + k;
+        var ax, ay, ang;
+        if (t.kind === 'myriapod') {
+          var seg = segs[k];
+          var nA = seg.theta + side * Math.PI / 2;
+          ax = seg.x + Math.cos(nA) * t.segWidth * 0.7;
+          ay = seg.y + Math.sin(nA) * t.segWidth * 0.7;
+          ang = nA;
+          reach[r] = t.legReach;
+        } else {
+          var fan = t.fans[k] * side;
+          var hipA = st.heading + fan * 0.8;
+          ax = st.x + Math.cos(hipA) * t.hipR;
+          ay = st.y + Math.sin(hipA) * t.hipR;
+          ang = st.heading + fan;
+          reach[r] = t.reach;
+        }
+        anchors[r][0] = ax; anchors[r][1] = ay;
+        dirs[r][0] = Math.cos(ang); dirs[r][1] = Math.sin(ang);
+      }
+    }
+    return { anchors: anchors, dirs: dirs, reach: reach, perSide: perSide, segs: segs };
+  }
+
+  function gaitFor(t, st) {
+    var initStance = (t.kind === 'myriapod' ? t.legReach : t.reach) * 0.5;
+    if (!st._gait || st._gait.n !== legCount(t)) {
+      st._gait = new LegGait(legCount(t), t.cpg || CPG_DEFAULTS, initStance);
+    }
+    return st._gait;
+  }
+
+  // One gait tick: predict targets, advance the CPG, latch swing-done feet,
+  // place feet (animate), and derive the visual lift from the swing phase —
+  // the same ordering the author's frame loop uses.
+  function stepGait(t, st, dt, time) {
+    var g = gaitFor(t, st);
+    var frame = bodyFrame(t, st, time);
+    var cfg = t.cpg || CPG_DEFAULTS;
+    var sum = 0;
+    for (var q = 0; q < frame.reach.length; q++) sum += frame.reach[q];
+    g.reachScale = Math.max(20, sum / frame.reach.length);
+    g.predict(frame, cfg, dt);
+    g.advanceCpg(cfg, dt);
+    for (var i = 0; i < g.n; i++) {
+      if (!g.isSwing[i] && !g.swingDone[i]) copy2(g.planted[i], g.latched[i]);
+    }
+    g.animate();
+    for (var j = 0; j < g.n; j++) {
+      var h = g.swing[j];
+      g.lift[j] = t.stepHeight * Math.sin(Math.PI * h * h * (3 - 2 * h));
+      if (g.swingDone[j]) copy2(g.latched[j], g.target[j]);
+      // leg-length constraint: a foot can never sit beyond the leg's reach
+      var A = frame.anchors[j], tg = g.target[j];
+      var dx = tg[0] - A[0], dy = tg[1] - A[1];
+      var d = Math.hypot(dx, dy);
+      var lim = frame.reach[j] * 0.95;
+      if (d > lim) {
+        tg[0] = A[0] + dx * (lim / d);
+        tg[1] = A[1] + dy * (lim / d);
+      }
+    }
   }
 
   // 2-link IK: knee between hip and foot, links of length l1/l2.
@@ -242,34 +602,35 @@
     }
   }
 
-  function arachnidScene(t, st, time, s) {
-    var h = st.heading, x = st.x, y = st.y;
-    var legsPerSide = t.fans.length;
-    var hips = [], feet = [];
-
-    for (var i = 0; i < legsPerSide; i++) {
-      for (var si = 0; si < 2; si++) {
-        var side = si === 0 ? -1 : 1;
-        var fan = t.fans[i] * side;
-        var hipA = h + fan * 0.8;
-        var hip = { x: x + Math.cos(hipA) * t.hipR, y: y + Math.sin(hipA) * t.hipR };
-        // neighbor coupling: legs a step further back phase a little later
-        var coupling = i * 0.18 * t.coupleNeighbors + si * 0.5 * t.coupleSides;
-        var c = frac(time * t.gaitHz + coupling + t.phaseOff);
-        var step = stepCycle(t, c);
-        var twitch = 1 + t.jitter * Math.sin(time * 3 + i * 2.1 + si);
-        var reach = t.reach * twitch;
-        var footA = h + fan;
-        var foot = {
-          x: hip.x + Math.cos(footA) * reach + Math.cos(h) * step.along,
-          y: hip.y + Math.sin(footA) * reach + Math.sin(h) * step.along,
-          lift: step.lift,
-          side: side
-        };
-        hips.push(hip);
-        feet.push(foot);
+  function gaitFeet(t, st, frame) {
+    var g = st._gait;
+    var feet = [];
+    for (var r = 0; r < frame.anchors.length; r++) {
+      var side = r < frame.perSide ? -1 : 1;
+      var hip = { x: frame.anchors[r][0], y: frame.anchors[r][1] };
+      if (g && g.ready) {
+        feet.push({ x: g.target[r][0], y: g.target[r][1], lift: g.lift[r], side: side });
+      } else {
+        // idle pose before the first gait tick
+        var reach = frame.reach[r];
+        feet.push({
+          x: hip.x + frame.dirs[r][0] * reach,
+          y: hip.y + frame.dirs[r][1] * reach,
+          lift: 0, side: side
+        });
       }
     }
+    return feet;
+  }
+
+  function arachnidScene(t, st, time, s) {
+    var frame = bodyFrame(t, st, time);
+    var feet = gaitFeet(t, st, frame);
+    var hips = [];
+    for (var r = 0; r < frame.anchors.length; r++) {
+      hips.push({ x: frame.anchors[r][0], y: frame.anchors[r][1] });
+    }
+    var x = st.x, y = st.y, h = st.heading;
     drawLegSet(t, s, hips, feet, t.reach * 0.62, function (side) { return side; });
 
     var abx = x - Math.cos(h) * (t.hipR + t.abdomenR * 0.6);
@@ -293,39 +654,11 @@
   }
 
   function myriapodScene(t, st, time, s) {
-    var px = st.x, py = st.y, theta = st.heading;
-    var segs = [];
-    for (var i = 0; i < t.segCount; i++) {
-      segs.push({ x: px, y: py, theta: theta });
-      theta += Math.sin(time * t.gaitHz * 0.8 + i * 0.55) * t.undul;
-      px -= Math.cos(theta) * t.segLen;
-      py -= Math.sin(theta) * t.segLen;
-    }
-
-    var hips = [], feet = [];
-    for (var j = 0; j < segs.length; j++) {
-      var seg = segs[j];
-      for (var si = 0; si < 2; si++) {
-        var side = si === 0 ? -1 : 1;
-        var nA = seg.theta + side * Math.PI / 2;
-        var hip = {
-          x: seg.x + Math.cos(nA) * t.segWidth * 0.7,
-          y: seg.y + Math.sin(nA) * t.segWidth * 0.7
-        };
-        var coupling = j * 0.35 * t.coupleNeighbors + si * 0.5 * t.coupleSides;
-        var c = frac(time * t.gaitHz + coupling + t.phaseOff);
-        var step = stepCycle({ stride: t.stride * 0.6, lift: t.lift * 0.7 }, c);
-        var twitch = 1 + t.jitter * Math.sin(time * 4 + j * 1.7);
-        var reach = t.legReach * twitch;
-        var foot = {
-          x: hip.x + Math.cos(nA) * reach + Math.cos(seg.theta) * step.along,
-          y: hip.y + Math.sin(nA) * reach + Math.sin(seg.theta) * step.along,
-          lift: step.lift,
-          side: side
-        };
-        hips.push(hip);
-        feet.push(foot);
-      }
+    var frame = bodyFrame(t, st, time);
+    var segs = frame.segs;
+    var hips = [], feet = gaitFeet(t, st, frame);
+    for (var r = 0; r < frame.anchors.length; r++) {
+      hips.push({ x: frame.anchors[r][0], y: frame.anchors[r][1] });
     }
     drawLegSet(t, s, hips, feet, t.legReach * 0.62, function (side) { return side; });
 
@@ -381,6 +714,9 @@
       if (st.y < pad) { st.y = pad; st.heading = -st.heading; }
       if (st.y > bounds.h - pad) { st.y = bounds.h - pad; st.heading = -st.heading; }
     }
+
+    // leg gait tick (predict -> CPG -> place feet)
+    stepGait(t, st, dt, time);
   }
 
   function initialState(t, w, h) {

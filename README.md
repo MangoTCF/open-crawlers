@@ -18,7 +18,7 @@ node serve.js          # then open http://localhost:8787
 |---|---|
 | `data/snapshots/` | the per-creature parameter sets (`#crawler-data`) recorded from the original pages: species name, body/leg/joint colors, segment counts, leg counts, speed, gait rates, coupling knobs, seed. |
 | `data/index.json` | compact metadata for the gallery grid. `data/tokens.json`: original token ids (used only for the "original listing ↗" links). |
-| `src/engine.js` | OpenCrawlers' engine: seeded procedural generation **plus** `fromSnapshot()`, which re-drives the recorded parameter sets through this engine's step-cycle CPG (a re-interpretation of the Tegotae-style motion model — the references are [Ijspeert et al. 2007] and [Owaki et al. 2017], both cited in the artist statement). |
+| `src/engine.js` | OpenCrawlers' engine: seeded procedural generation **plus** `fromSnapshot()`, which re-drives the recorded parameter sets through a 2D re-implementation of the author's leg stepper (phase-coupled CPG with neighbour/side coupling, lookahead foot targets, learned stance lengths — Tegotae-style, cf. [Ijspeert et al. 2007] and [Owaki et al. 2017], both cited in the artist statement). |
 | `src/render-canvas.js`, `src/render-svg.js` | canvas + SVG renderers, dependency-free. |
 | `index.html` | the gallery: SVG thumbnails from our engine, full live re-drive of any specimen in a modal canvas, procedural-crawler generator, cursor-chasing live mode. |
 | `page-crawler.js` | releases a crawler onto any page (walks in from offscreen, click to direct it) — the bookmarklet trick, minus the bookmarklet. |
@@ -83,7 +83,11 @@ to mean all along. Press **🕯️ RIP Crawlers** (or open `/#rip`) to lay a flo
 
 ## Honesty corner
 
-`fromSnapshot()` maps the recorded settings onto our own gait model, so everything
-you see here is an *interpretation*, not the original simulation — same species,
-same colors, same seeds, similar (not identical) legs. The original Tegotae/CPG
-runtime is not shipped; the references it was built on are cited in `src/engine.js`.
+`fromSnapshot()` drives the recorded settings through a 2D re-implementation of
+the author's leg stepper: phase-coupled oscillators with neighbour/side coupling,
+speed-scaled swing rate, lookahead foot targets, lift eligibility and learned
+stance lengths — the same structure and the same parameter names as the original,
+in our own code, flattened to 2D with our own units. So everything you see here
+is a faithful *interpretation*, not the original simulation — same species,
+same colors, same seeds, same gait machinery. The original Tegotae/CPG runtime
+is not shipped; the references it was built on are cited in `src/engine.js`.
