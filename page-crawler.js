@@ -49,6 +49,8 @@
     }
 
     var raf = 0;
+    var stats = (root.OpenCrawlerOverlay.stats =
+      root.OpenCrawlerOverlay.stats || { frames: 0, lastDt: 0, x: 0, y: 0 });
     (function loop(now) {
       var time = (now - t0) / 1000;
       var dt = Math.min(0.05, (now - last) / 1000);
@@ -56,6 +58,10 @@
       var bounds = entered ? { w: w, h: h } : null;
       E.advance(crawler, st, dt * (entered ? 1 : 2.2), time, entered ? target : null, bounds);
       if (!entered && st.x > 0) entered = true;
+      stats.frames++;
+      stats.lastDt = dt;
+      stats.x = st.x;
+      stats.y = st.y;
       ctx.save();
       ctx.scale(dpr, dpr);
       C.draw(ctx, crawler, st, time, w, h, { bg: 'rgba(0,0,0,0)', grid: false });

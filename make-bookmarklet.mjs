@@ -29,7 +29,10 @@ __ocChip.style.cssText =
   'background:rgba(10,10,14,.85);color:#10ffaf;font:12px monospace;' +
   'padding:6px 10px;border-radius:8px;pointer-events:none;';
 setInterval(function () {
+  var s = window.OpenCrawlerOverlay && window.OpenCrawlerOverlay.stats;
   __ocChip.textContent = 'raf ' + __ocDbg.ticks +
+    (s ? ' \\u00b7 f' + s.frames + ' dt' + s.lastDt.toFixed(3) +
+         ' x' + Math.round(s.x) : ' \\u00b7 not attached') +
     (__ocDbg.err ? ' \\u00b7 err: ' + __ocDbg.err : '');
 }, 500);
 document.body.appendChild(__ocChip);
