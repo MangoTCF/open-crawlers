@@ -26,6 +26,10 @@
     canvas.height = h * dpr;
     var ctx = canvas.getContext('2d');
 
+    // scale wander speed to the viewport — a 60 px/s crawl reads as frozen
+    // on a 2560-wide screen
+    crawler.speed *= Math.min(3, Math.max(1, Math.hypot(w, h) / 1200));
+
     // walk in from offscreen left, mid-height
     var st = { x: -80, y: h * 0.65, heading: 0 };
     var entered = false;

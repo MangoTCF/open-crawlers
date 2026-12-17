@@ -223,13 +223,16 @@
       live[0] = A[0] + (U * X - L * Y) * G;
       live[1] = A[1] + (U * Y + L * X) * G;
 
-      // lift eligibility against the previous target
+      // lift eligibility against the previous target — in px, the threshold
+      // is a fraction of the leg's own length (the author's literal "1" was
+      // a few percent of his frame-unit leg; a flat 1 px never fires here)
       var tg = this.target[g];
       var dx = tg[0] - A[0], dy = tg[1] - A[1];
       var dist = Math.hypot(dx, dy);
       var angOff = Math.abs(wrapPi(Math.atan2(L, U) - Math.atan2(dy, dx)));
       this.extLift[g] =
-        (len - dist <= 1 - cfg.liftLength) || angOff >= cfg.liftAngle * Math.PI ? 1 : 0;
+        ((len - dist) <= (len || 1) * (1 - cfg.liftLength) * 0.25 ||
+         angOff >= cfg.liftAngle * Math.PI) ? 1 : 0;
 
       copy2(u, rest);
       copy2(this.prevBody[g], A);
@@ -566,7 +569,8 @@
         copy2(g.latched[j], g.target[j]);
         if (style) style.trigger(j, true); // landed step flashes from the foot
       }
-      // leg-length constraint: a foot can never sit beyond the leg's reach
+      // leg-length constraint: a foot can never sit beyond the leg's reach —
+      // and a foot that had to be pulled back is overextended: step it
       var A = frame.anchors[j], tg = g.target[j];
       var dx = tg[0] - A[0], dy = tg[1] - A[1];
       var d = Math.hypot(dx, dy);
@@ -574,6 +578,7 @@
       if (d > lim) {
         tg[0] = A[0] + dx * (lim / d);
         tg[1] = A[1] + dy * (lim / d);
+        g.extLift[j] = 1;
       }
     }
   }
