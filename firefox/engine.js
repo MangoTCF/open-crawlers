@@ -337,13 +337,17 @@
   // ------------------------------------------------------------- generation
 
   // Procedural creature traits from a seed (number or string).
-  function generate(seed) {
+  function generate(seed, forceKind) {
     seed = typeof seed === 'number' ? seed >>> 0 : seedFrom(seed);
     var rng = mulberry32(seed);
     var t = { seed: seed, mode: 'procedural' };
 
     var roll = rng();
-    var kind = roll < 0.42 ? 'arachnid' : roll < 0.85 ? 'myriapod' : 'anomaly';
+    var kind =
+      forceKind === 'spider' ? 'arachnid' :
+      forceKind === 'centipede' ? 'myriapod' :
+      forceKind === 'weirdo' ? 'anomaly' :
+      roll < 0.42 ? 'arachnid' : roll < 0.85 ? 'myriapod' : 'anomaly';
     t.kind = kind;
     t.palette = pick(rng, PALETTES);
 
@@ -356,6 +360,10 @@
     t.phaseOff = rng();                   // gait phase offset
     t.coupleNeighbors = range(rng, 0.2, 0.8); // Tegotae-flavoured coupling
     t.coupleSides = range(rng, 0.2, 0.8);
+    t.joints  = kind === 'myriapod' ? 2 : 3;   // leg chain points (2 = straight leg)
+    t.legBend = kind === 'myriapod' ? range(rng, 0.4, 0.9) : range(rng, 0.9, 1.6);
+    t.steerRate = range(rng, 2.5, 6.0);   // rad/s steering responsiveness
+    t.arrive = range(rng, 20, 60);        // px arrival zone
     t.cpg = cpgOf({
       swingRate: range(rng, 2.5, 5.5),
       minSwingRate: range(rng, 0.6, 1.4),
@@ -366,6 +374,8 @@
       coupleSides: t.coupleSides
     });
     t.stepHeight = t.lift;
+    t.breatheAmp = range(rng, 0, 0.05);
+    t.breatheHz = range(rng, 0.15, 0.4);
 
     if (kind === 'myriapod') {
       t.segCount = Math.round(range(rng, 9, 26));
@@ -433,6 +443,14 @@
       coupleSides: s.target_couple_sides
     });
     t.stepHeight = clamp((s.step_height != null ? s.step_height : 0.15) * 40, 2, 26);
+    // body/leg structure + render effects
+    t.joints = clamp(Math.round(s.joints || 3), 2, 6);
+    var coxa = num(s.coa, 0.4), jgain = num(s.joint_gain, 0.1);
+    t.legBend = Math.PI * (0.15 + 0.3 * coxa + 0.25 * jgain);
+    t.steerRate = clamp((s.steering || 0.15) * 40, 1, 9);
+    t.arrive = (s.arrive_distance != null ? s.arrive_distance : 1) * 30;
+    t.breatheAmp = (s.body_grid_breathing_amplitude || 0) * 0.15;
+    t.breatheHz = s.body_grid_breathing_frequency || 0.25;
 
     if (t.kind === 'myriapod') {
       // original counts segments per side; one leg pair per drawn segment
@@ -472,13 +490,16 @@
     var anchors = vecs(n), dirs = vecs(n), reach = arr(n);
     var segs = null;
     if (t.kind === 'myriapod') {
+      // segments come from the physical chain — the wave is chain lag
+      var chain = ensureChain(t, st);
       segs = [];
-      var px = st.x, py = st.y, theta = st.heading;
-      for (var i = 0; i < t.segCount; i++) {
-        segs.push({ x: px, y: py, theta: theta });
-        theta += Math.sin(time * t.gaitHz * 0.8 + i * 0.55) * t.undul;
-        px -= Math.cos(theta) * t.segLen;
-        py -= Math.sin(theta) * t.segLen;
+      for (var i = 0; i < chain.length; i++) {
+        var pv = chain[Math.max(i - 1, 0)];
+        var nx = chain[Math.min(i + 1, chain.length - 1)];
+        segs.push({
+          x: chain[i][0], y: chain[i][1],
+          theta: Math.atan2(pv[1] - nx[1], pv[0] - nx[0]) // front axis
+        });
       }
     }
     for (var si = 0; si < 2; si++) {
@@ -526,16 +547,25 @@
     var sum = 0;
     for (var q = 0; q < frame.reach.length; q++) sum += frame.reach[q];
     g.reachScale = Math.max(20, sum / frame.reach.length);
+    var style = st._style;
+    var nPts = Math.max(2, t.joints || 3);
+    if (!style || style.n !== g.n || style.len !== nPts) {
+      style = st._style = new StyleAnimation(g.n, nPts);
+    }
     g.predict(frame, cfg, dt);
     g.advanceCpg(cfg, dt);
     for (var i = 0; i < g.n; i++) {
       if (!g.isSwing[i] && !g.swingDone[i]) copy2(g.planted[i], g.latched[i]);
     }
     g.animate();
+    style.step(dt);
     for (var j = 0; j < g.n; j++) {
       var h = g.swing[j];
       g.lift[j] = t.stepHeight * Math.sin(Math.PI * h * h * (3 - 2 * h));
-      if (g.swingDone[j]) copy2(g.latched[j], g.target[j]);
+      if (g.swingDone[j]) {
+        copy2(g.latched[j], g.target[j]);
+        if (style) style.trigger(j, true); // landed step flashes from the foot
+      }
       // leg-length constraint: a foot can never sit beyond the leg's reach
       var A = frame.anchors[j], tg = g.target[j];
       var dx = tg[0] - A[0], dy = tg[1] - A[1];
@@ -548,25 +578,87 @@
     }
   }
 
-  // 2-link IK: knee between hip and foot, links of length l1/l2.
-  function ikKnee(hx, hy, fx, fy, l1, l2, bend) {
-    var dx = fx - hx, dy = fy - hy;
-    var d = Math.hypot(dx, dy);
-    var maxD = l1 + l2 - 1e-3;
-    var minD = Math.abs(l1 - l2) + 1e-3;
-    if (d > maxD) {
-      fx = hx + dx * (maxD / d); fy = hy + dy * (maxD / d);
-      dx = fx - hx; dy = fy - hy; d = maxD;
+  // Leg chain solver — port of the author's FABRIK-style solver (his
+  // points are 3D; ours 2D): seed the leg's rest pose rotated into the
+  // hip→foot frame, then backward + forward passes enforcing per-joint
+  // segment lengths. A single pass, like his frame loop — out-of-reach
+  // targets simply leave the leg bent.
+
+  function legRestPose(nPts, segLen, bend) {
+    var pts = [[0, 0]];
+    var a = -bend / 2;
+    var step = nPts > 1 ? bend / (nPts - 1) : 0;
+    for (var i = 1; i < nPts; i++) {
+      a += step;
+      pts.push([pts[i - 1][0] + Math.cos(a) * segLen,
+                pts[i - 1][1] + Math.sin(a) * segLen]);
     }
-    if (d < minD) d = minD;
-    var a = (d * d + l1 * l1 - l2 * l2) / (2 * d);
-    var h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
-    var ux = dx / (d || 1), uy = dy / (d || 1);
-    return {
-      x: hx + ux * a - uy * h * bend,
-      y: hy + uy * a + ux * h * bend
-    };
+    return pts;
   }
+
+  function solveLegChain(hip, foot, nPts, segLen, bend) {
+    var ang = Math.atan2(foot.y - hip.y, foot.x - hip.x);
+    var c = Math.cos(ang), sn = Math.sin(ang);
+    var rest = legRestPose(nPts, segLen, bend);
+    var chain = [[hip.x, hip.y]];
+    for (var e = 1; e < nPts; e++) {
+      var rx = rest[e][0], ry = rest[e][1];
+      chain.push([hip.x + rx * c - ry * sn, hip.y + rx * sn + ry * c]);
+    }
+    // backward pass: pin the foot, pull every joint toward its neighbour
+    chain[nPts - 1] = [foot.x, foot.y];
+    for (var b = nPts - 1; b >= 1; b--) {
+      var dx = chain[b - 1][0] - chain[b][0], dy = chain[b - 1][1] - chain[b][1];
+      var d = Math.max(1e-8, Math.hypot(dx, dy));
+      chain[b - 1] = [chain[b][0] + (dx / d) * segLen, chain[b][1] + (dy / d) * segLen];
+    }
+    // forward pass: pin the hip, re-place every joint at segment length
+    chain[0] = [hip.x, hip.y];
+    for (var f = 0; f < nPts - 1; f++) {
+      var ex = chain[f + 1][0] - chain[f][0], ey = chain[f + 1][1] - chain[f][1];
+      var ed = Math.max(1e-8, Math.hypot(ex, ey));
+      chain[f + 1] = [chain[f][0] + (ex / ed) * segLen, chain[f][1] + (ey / ed) * segLen];
+    }
+    return chain;
+  }
+
+  // Style animation — port of the author's leg flash: each landed step
+  // injects a flash at the foot end; every frame the waves shift one joint
+  // along the leg and the output decays as max(v, 0.33·v + 0.67·prev) —
+  // a glow travelling from foot to hip (and back) with every step.
+  function StyleAnimation(nLegs, nPts) {
+    this.n = nLegs; this.len = nPts;
+    this.in = []; this.out = []; this.res = [];
+    for (var i = 0; i < nLegs; i++) {
+      this.in.push(arr(nPts)); this.out.push(arr(nPts)); this.res.push(arr(nPts));
+    }
+    this.pending = arr(nLegs); this.outPending = arr(nLegs);
+    this.time = 0; this.frame = 0;
+  }
+
+  StyleAnimation.prototype.trigger = function (leg, footEnd) {
+    var a = footEnd ? this.outPending : this.pending;
+    if (1 > a[leg]) a[leg] = 1;
+  };
+
+  StyleAnimation.prototype.step = function (dt) {
+    this.time += 60 * dt;
+    while (this.time >= 1 - 1e-9) {
+      this.time = Math.max(0, this.time - 1);
+      var toggle = (++this.frame) % 2 === 0;
+      for (var i = 0; i < this.n; i++) {
+        var a = this.in[i], o = this.out[i], r = this.res[i];
+        if (toggle) { a.copyWithin(1, 0); a[0] = 0; o.copyWithin(1, 0); o[0] = 0; }
+        a[0] += this.pending[i];
+        o[0] += this.outPending[i];
+        this.pending[i] = 0; this.outPending[i] = 0;
+        for (var e = 0; e < this.len; e++) {
+          var v = Math.max(a[this.len - 1 - e], o[e]);
+          r[e] = Math.max(v, 0.33 * v + 0.67 * r[e]);
+        }
+      }
+    }
+  };
 
   // ---------------------------------------------------------------- scenes
 
@@ -581,6 +673,7 @@
       footColor: hexToRgba(p.body, 0.8),
       eyeColor: hexToRgba(p.joint, 0.95),
       gridColor: hexToRgba(p.leg, 0.35),
+      glowColor: hexToRgba(p.joint, 0.9),
       strokes: [], fills: [], dots: [], joints: []
     };
     if (t.kind === 'myriapod') myriapodScene(t, st, time, s);
@@ -591,13 +684,29 @@
   function legAlpha(t) { return t.snapshot ? 0.55 : 0.9; }
   function bodyAlpha(t) { return t.snapshot ? 0.75 : 0.9; }
 
-  function drawLegSet(t, s, hips, feet, linkLen, bendSign) {
+  function drawLegSet(t, s, hips, feet, st) {
+    var nPts = Math.max(2, t.joints || 3);
+    var style = st && st._style;
     for (var i = 0; i < hips.length; i++) {
       var hip = hips[i], foot = feet[i];
-      var knee = ikKnee(hip.x, hip.y, foot.x, foot.y, linkLen, linkLen, bendSign(foot.side));
-      s.strokes.push({ x1: hip.x, y1: hip.y, x2: knee.x, y2: knee.y, w: t.bold });
-      s.strokes.push({ x1: knee.x, y1: knee.y, x2: foot.x, y2: foot.y, w: t.bold });
-      s.joints.push({ x: knee.x, y: knee.y, r: Math.max(1.5, t.bold) });
+      var reachLen = foot.reach || t.reach || t.legReach || 30;
+      var segLen = (reachLen * 1.02) / (nPts - 1);
+      var chain = solveLegChain(hip, foot, nPts, segLen, t.legBend * (foot.side || 1));
+      var res = style ? style.res[i] : null;
+      for (var k = 0; k < nPts - 1; k++) {
+        s.strokes.push({
+          x1: chain[k][0], y1: chain[k][1],
+          x2: chain[k + 1][0], y2: chain[k + 1][1],
+          w: t.bold, glow: res ? res[k] : 0
+        });
+      }
+      for (var j = 1; j < nPts - 1; j++) {
+        var glow = res ? res[j] : 0;
+        s.joints.push({
+          x: chain[j][0], y: chain[j][1],
+          r: Math.max(1.5, t.bold) * (1 + glow), glow: glow
+        });
+      }
       var r = 1.5 + foot.lift * 0.25;
       s.dots.push({ x: foot.x, y: foot.y, r: r, fill: foot.lift > 0.5 ? s.jointColor : s.footColor });
     }
@@ -610,14 +719,14 @@
       var side = r < frame.perSide ? -1 : 1;
       var hip = { x: frame.anchors[r][0], y: frame.anchors[r][1] };
       if (g && g.ready) {
-        feet.push({ x: g.target[r][0], y: g.target[r][1], lift: g.lift[r], side: side });
+        feet.push({ x: g.target[r][0], y: g.target[r][1], lift: g.lift[r], side: side, reach: frame.reach[r] });
       } else {
         // idle pose before the first gait tick
         var reach = frame.reach[r];
         feet.push({
           x: hip.x + frame.dirs[r][0] * reach,
           y: hip.y + frame.dirs[r][1] * reach,
-          lift: 0, side: side
+          lift: 0, side: side, reach: reach
         });
       }
     }
@@ -631,23 +740,23 @@
     for (var r = 0; r < frame.anchors.length; r++) {
       hips.push({ x: frame.anchors[r][0], y: frame.anchors[r][1] });
     }
-    var x = st.x, y = st.y, h = st.heading;
-    drawLegSet(t, s, hips, feet, t.reach * 0.62, function (side) { return side; });
+    drawLegSet(t, s, hips, feet, st);
 
-    var abx = x - Math.cos(h) * (t.hipR + t.abdomenR * 0.6);
-    var aby = y - Math.sin(h) * (t.hipR + t.abdomenR * 0.6);
-    s.fills.push({ kind: 'circle', x: abx, y: aby, r: t.abdomenR, fill: s.bodyColor });
+    var chain = ensureChain(t, st);
+    var head = chain[0], tail = chain[chain.length - 1];
+    var pulse = 1 + (t.breatheAmp || 0) * Math.sin(time * t.breatheHz * 2 * Math.PI);
+    s.fills.push({ kind: 'circle', x: tail[0], y: tail[1], r: t.abdomenR * pulse, fill: s.bodyColor });
     if (t.squareBody) {
-      s.fills.push({ kind: 'rect', x: x, y: y, w: t.bodyR * 1.8, h: t.bodyR * 1.8, rot: h, fill: s.bodyColor });
+      s.fills.push({ kind: 'rect', x: head[0], y: head[1], w: t.bodyR * 1.8, h: t.bodyR * 1.8, rot: st.heading, fill: s.bodyColor });
     } else {
-      s.fills.push({ kind: 'circle', x: x, y: y, r: t.bodyR, fill: s.bodyColor });
+      s.fills.push({ kind: 'circle', x: head[0], y: head[1], r: t.bodyR * pulse, fill: s.bodyColor });
     }
     for (var e = 0; e < t.eyeCount; e++) {
       var spread = (e - (t.eyeCount - 1) / 2) * 0.35;
-      var a = h + spread;
+      var a = st.heading + spread;
       s.dots.push({
-        x: x + Math.cos(a) * (t.bodyR * 0.65),
-        y: y + Math.sin(a) * (t.bodyR * 0.65),
+        x: head[0] + Math.cos(a) * (t.bodyR * 0.65),
+        y: head[1] + Math.sin(a) * (t.bodyR * 0.65),
         r: 1.4 + (e % 2),
         fill: s.eyeColor
       });
@@ -661,13 +770,14 @@
     for (var r = 0; r < frame.anchors.length; r++) {
       hips.push({ x: frame.anchors[r][0], y: frame.anchors[r][1] });
     }
-    drawLegSet(t, s, hips, feet, t.legReach * 0.62, function (side) { return side; });
+    drawLegSet(t, s, hips, feet, st);
 
     // tail -> head so the head sits on top
+    var pulse = 1 + (t.breatheAmp || 0) * Math.sin(time * t.breatheHz * 2 * Math.PI);
     for (var k = segs.length - 1; k >= 0; k--) {
       var q = segs[k];
       var isHead = k === 0;
-      var r = t.segWidth * (isHead ? 1.3 : 1);
+      var r = t.segWidth * (isHead ? 1.3 : 1) * (isHead ? 1 : pulse);
       if (t.squareSegments && !isHead && k % 2 === 0) {
         s.fills.push({ kind: 'rect', x: q.x, y: q.y, w: r * 1.7, h: r * 1.7, rot: q.theta, fill: k % 4 === 0 ? s.jointColor : s.bodyColor });
       } else {
@@ -686,35 +796,105 @@
     }
   }
 
+  // ------------------------------------------------------- body physics
+  // Port of the author's body driver. His speed law: normalised velocity
+  // from (distance − arrival zone) × acceleration, eased near the target,
+  // capped so the body never overshoots; steering with an exponential ease
+  // limited by rotation_speed_limit; then a two-pass chain follow —
+  // backward from the old tail, forward from the new head — enforcing
+  // segment lengths. The wave in the body is chain lag behind the steering,
+  // not a procedural sine.
+
+  function ensureChain(t, st) {
+    if (st._chain) return st._chain;
+    var count = t.kind === 'myriapod' ? t.segCount : 2;
+    var segLen = t.kind === 'myriapod' ? t.segLen : t.hipR + t.abdomenR * 0.6;
+    var chain = [];
+    for (var i = 0; i < count; i++) {
+      chain.push([st.x - Math.cos(st.heading) * segLen * i,
+                  st.y - Math.sin(st.heading) * segLen * i]);
+    }
+    st._chain = chain;
+    st._segLen = segLen;
+    return chain;
+  }
+
+  function followChain(chain, segLen, head) {
+    var n = chain.length;
+    if (n < 2) { chain[0][0] = head[0]; chain[0][1] = head[1]; return; }
+    var old = [];
+    for (var c = 0; c < n; c++) old.push([chain[c][0], chain[c][1]]);
+    // backward pass: keep the old tail, pull every joint toward its neighbour
+    chain[n - 1] = old[n - 1];
+    for (var e = n - 1; e >= 1; e--) {
+      var dx = chain[e - 1][0] - chain[e][0], dy = chain[e - 1][1] - chain[e][1];
+      var d = Math.max(1e-8, Math.hypot(dx, dy));
+      chain[e - 1] = [chain[e][0] + (dx / d) * segLen, chain[e][1] + (dy / d) * segLen];
+    }
+    // forward pass: pin the new head, re-place every joint at segment length
+    chain[0] = [head[0], head[1]];
+    for (var f = 0; f < n - 1; f++) {
+      var ex = chain[f + 1][0] - chain[f][0], ey = chain[f + 1][1] - chain[f][1];
+      var ed = Math.max(1e-8, Math.hypot(ex, ey));
+      chain[f + 1] = [chain[f][0] + (ex / ed) * segLen, chain[f][1] + (ey / ed) * segLen];
+    }
+  }
+
   // -------------------------------------------------------------- steering
 
   // Advance a live state {x, y, heading} by dt seconds.
   function advance(t, st, dt, time, target, bounds) {
+    var chain = ensureChain(t, st);
+    var segLen = st._segLen;
+
     var wander =
       Math.sin(time * 0.7 + (t.seed % 7)) * 0.6 +
       Math.sin(time * 1.9 + (t.seed % 13)) * 0.9 +
       Math.sin(time * 4.3 + (t.seed % 29)) * t.jitter * 2;
     st.heading += wander * dt * (0.4 + t.jitter);
-
-    if (target) {
-      var dx = target.x - st.x, dy = target.y - st.y;
-      var want = Math.atan2(dy, dx);
-      var diff = want - st.heading;
-      while (diff > Math.PI) diff -= 2 * Math.PI;
-      while (diff < -Math.PI) diff += 2 * Math.PI;
-      st.heading += clamp(diff, -3, 3) * dt * 2.5;
+    if (t.kind === 'myriapod') {
+      // gentle serpentine steering so the body ripple reads
+      st.heading += Math.sin(time * t.gaitHz * 1.6) * t.undul * 2 * dt;
     }
 
-    st.x += Math.cos(st.heading) * t.speed * dt;
-    st.y += Math.sin(st.heading) * t.speed * dt;
+    var head;
+    if (target) {
+      var dx = target.x - chain[0][0], dy = target.y - chain[0][1];
+      var dist = Math.hypot(dx, dy);
+      // his law: (distance − arrival) × acceleration, eased, capped
+      var v = clamp((dist - t.arrive) * 0.02, 0, 1);
+      var M = Math.min(v * t.speed, dist / Math.max(dt, 1e-6));
+      var want = Math.atan2(dy, dx);
+      var diff = wrapPi(want - st.heading);
+      var turn = diff * (1 - Math.exp(-t.steerRate * dt));
+      var cap = 6.5 * dt; // rotation speed limit, rad/s
+      st.heading += clamp(turn, -cap, cap);
+      head = [chain[0][0] + Math.cos(st.heading) * M * dt,
+              chain[0][1] + Math.sin(st.heading) * M * dt];
+    } else {
+      // cruise: wander heading at a steady pace
+      head = [chain[0][0] + Math.cos(st.heading) * t.speed * 0.55 * dt,
+              chain[0][1] + Math.sin(st.heading) * t.speed * 0.55 * dt];
+    }
+    followChain(chain, segLen, head);
 
     if (bounds) {
-      var pad = 60;
-      if (st.x < pad) { st.x = pad; st.heading = Math.PI - st.heading; }
-      if (st.x > bounds.w - pad) { st.x = bounds.w - pad; st.heading = Math.PI - st.heading; }
-      if (st.y < pad) { st.y = pad; st.heading = -st.heading; }
-      if (st.y > bounds.h - pad) { st.y = bounds.h - pad; st.heading = -st.heading; }
+      var pad = 70;
+      var h0 = chain[0];
+      var nearEdge =
+        h0[0] < pad || h0[0] > bounds.w - pad ||
+        h0[1] < pad || h0[1] > bounds.h - pad;
+      if (nearEdge) {
+        // steer back toward the middle instead of bouncing off the wall
+        var toCenter = Math.atan2(bounds.h / 2 - h0[1], bounds.w / 2 - h0[0]);
+        st.heading += wrapPi(toCenter - st.heading) * Math.min(1, 4 * dt);
+      }
+      h0[0] = clamp(h0[0], 20, bounds.w - 20);
+      h0[1] = clamp(h0[1], 20, bounds.h - 20);
     }
+
+    st.x = chain[0][0];
+    st.y = chain[0][1];
 
     // leg gait tick (predict -> CPG -> place feet)
     stepGait(t, st, dt, time);
@@ -722,11 +902,13 @@
 
   function initialState(t, w, h) {
     var rng = mulberry32(t.seed ^ 0x5eed);
-    return {
+    var st = {
       x: range(rng, w * 0.25, w * 0.75),
       y: range(rng, h * 0.25, h * 0.75),
       heading: rng() * Math.PI * 2
     };
+    ensureChain(t, st);
+    return st;
   }
 
   // ------------------------------------------------------------- describe

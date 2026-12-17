@@ -60,7 +60,9 @@ is ignored there — tested on FF 162). So:
 2. **Unsigned XPI / folder** → only on Nightly, Developer Edition or unbranded builds,
    or temporarily via `about:debugging` → *Load Temporary Add-on…* → `firefox/manifest.json`.
 3. **Bookmarklet (zero install).** `bookmarklet.html` (serve it, open
-   http://localhost:8787/bookmarklet.html) — drag the link to the toolbar. ~31 KB, one file.
+   http://localhost:8787/bookmarklet.html) — drag the link to the toolbar. ~74 KB, one
+   file. `picker-bookmarklet.html` is the same trick but opens a menu first: pick
+   spider / centipede / weirdo / random before releasing.
 
 ## Provenance & licensing
 

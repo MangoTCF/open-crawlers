@@ -24,13 +24,14 @@
         for (var gy = gap; gy < h; gy += gap) ctx.fillRect(gx, gy, 1, 1);
     }
 
-    // legs
-    ctx.strokeStyle = s.legColor;
+    // legs — landed steps carry a travelling glow (style animation)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (var i = 0; i < s.strokes.length; i++) {
       var st = s.strokes[i];
-      ctx.lineWidth = st.w;
+      var glow = st.glow || 0;
+      ctx.strokeStyle = glow > 0.02 ? s.glowColor : s.legColor;
+      ctx.lineWidth = st.w * (1 + glow * 1.5);
       ctx.beginPath();
       ctx.moveTo(st.x1, st.y1);
       ctx.lineTo(st.x2, st.y2);
@@ -38,9 +39,10 @@
     }
 
     // joints (knees)
-    ctx.fillStyle = s.jointColor;
     for (var j = 0; j < s.joints.length; j++) {
       var jt = s.joints[j];
+      var jg = jt.glow || 0;
+      ctx.fillStyle = jg > 0.02 ? s.glowColor : s.jointColor;
       ctx.beginPath();
       ctx.arc(jt.x, jt.y, jt.r, 0, Math.PI * 2);
       ctx.fill();
