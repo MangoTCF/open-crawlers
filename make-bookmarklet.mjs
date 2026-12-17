@@ -33,6 +33,7 @@ setInterval(function () {
   __ocChip.textContent = 'raf ' + __ocDbg.ticks +
     (s ? ' \\u00b7 f' + s.frames + ' dt' + s.lastDt.toFixed(3) +
          ' x' + Math.round(s.x) : ' \\u00b7 not attached') +
+    (__ocDbg.label ? ' \\u00b7 ' + __ocDbg.label : '') +
     (__ocDbg.err ? ' \\u00b7 err: ' + __ocDbg.err : '');
 }, 500);
 document.body.appendChild(__ocChip);
