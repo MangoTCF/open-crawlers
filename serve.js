@@ -48,10 +48,13 @@ const server = http.createServer((req, res) => {
   fs.stat(file, (err, stat) => {
     if (err || !stat.isFile()) return send(res, 404, { 'content-type': 'text/plain' }, 'not found: ' + urlPath);
     const type = MIME[path.extname(file)] || 'application/octet-stream';
+    const fresh = /\.(js|html|json)$/.test(file)
+      ? 'no-cache'   // local dev: never serve stale crawler code
+      : 'public, max-age=3600';
     send(res, 200, {
       'content-type': type,
       'content-length': stat.size,
-      'cache-control': 'public, max-age=3600'
+      'cache-control': fresh
     }, fs.createReadStream(file));
   });
 });

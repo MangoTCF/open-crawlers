@@ -12,10 +12,11 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const engine = fs.readFileSync(path.join(__dirname, 'src/engine.js'), 'utf8');
+const canvas = fs.readFileSync(path.join(__dirname, 'src/render-canvas.js'), 'utf8');
 const overlay = fs.readFileSync(path.join(__dirname, 'page-crawler.js'), 'utf8');
 
 const body =
-  `${engine}\n${overlay}\n` +
+  `${engine}\n${canvas}\n${overlay}\n` +
   `OpenCrawlerOverlay.attach(OpenCrawlers.generate(Date.now() >>> 0));`;
 
 const uri = 'javascript:' + encodeURIComponent(
